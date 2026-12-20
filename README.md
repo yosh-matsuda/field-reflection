@@ -1,16 +1,18 @@
 # field-reflection
 
-Header-only, macro-free reflection of C++20 aggregates and enums, with a C++26 static reflection ([P2996](https://wg21.link/p2996)) backend behind the same API.
-
 [![CI](https://github.com/yosh-matsuda/field-reflection/actions/workflows/tests.yml/badge.svg)](https://github.com/yosh-matsuda/field-reflection/actions/workflows/tests.yml)
+[![vcpkg](https://img.shields.io/vcpkg/v/field-reflection)](https://github.com/microsoft/vcpkg/tree/master/ports/field-reflection)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)
-![C++26 reflection](https://img.shields.io/badge/C%2B%2B26-P2996-blue.svg)
-![Header-only](https://img.shields.io/badge/header--only-single%20file-green.svg)
 
-field-reflection gives you the number, names, types, and values of the fields of a plain struct, and the names of enumerators, without macros or registration. It is a small building block for serializers, loggers, test utilities, and the like; for example, [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson) uses it to convert structs to and from JSON. With a compiler that implements C++26 static reflection, the same API is implemented with `std::meta`, which removes the limits of the C++20 backend and adds annotations.
+**Reflect C++ structs and enums with one header.** Visit the fields of an aggregate by name, compare two objects field by field, and convert enums to and from strings. No macros, registration, or changes to your types.
+
+Start with **C++20** and the standard library. With **C++26 static reflection**, the same code uses `std::meta` and can also inspect inherited fields. Compilers that support [annotations](#annotations-c26-backend-only) let you read them at compile time.
+
+[Quick start](#quick-start) · [Install with vcpkg](#vcpkg) · [Other installation methods](#other-installation-methods) · [Compilers](#requirements) · [Backends](#backends) · [Examples](#examples) · [API reference](#api-reference) · [Performance](#performance)
 
 ## Quick start
+
+Which settings changed? Give `for_each_field` two objects and it visits matching fields together. The callback gets each field's name and both values in their original type.
 
 ```cpp
 #include <field_reflection.hpp>
@@ -19,95 +21,152 @@ field-reflection gives you the number, names, types, and values of the fields of
 #include <string_view>
 #include <type_traits>
 
-using namespace field_reflection;
-
-struct user
+enum class log_level { debug, info, error };
+struct settings
 {
-    int id = 42;
-    std::string name = "Alice";
-    double score = 3.14;
+    std::string host;
+    int port;
+    log_level level;
 };
-
-enum class color { red, green, blue };
-
-static_assert(field_count<user> == 3);
-static_assert(field_name<user, 1> == "name");
-static_assert(std::is_same_v<field_type<user, 2>, double>);
-
-static_assert(enum_name(color::green) == "green");
-static_assert(enum_cast<color>("blue") == color::blue);
 
 int main()
 {
-    auto u = user{};
-    get_field<0>(u) = 7;  // u.id = 7
+    using namespace field_reflection;
+    const settings before{"localhost", 8080, log_level::info};
+    const settings after{"localhost", 443, log_level::debug};
 
-    // id: 7
-    // name: Alice
-    // score: 3.14
-    for_each_field(u, [](std::string_view name, const auto& value) {
-        std::cout << name << ": " << value << '\n';
+    for_each_field(before, after, []<typename T>(std::string_view name, const T& a, const T& b) {
+        if (a == b) return;
+        std::cout << name << ": ";
+        if constexpr (std::is_enum_v<T>)
+            std::cout << enum_name(a) << " -> " << enum_name(b) << '\n';
+        else
+            std::cout << a << " -> " << b << '\n';
     });
 }
 ```
 
-By default, the library reflects aggregates, i.e., structs and classes without user-declared constructors, virtual functions, and private or protected direct non-static data members. See [Concepts](#concepts) for the exact conditions and [`reflect_options`](#reflect_options) to reflect other classes with the C++26 backend.
+```text
+port: 8080 -> 443
+level: info -> debug
+```
+
+The unchanged `host` is skipped. Add another comparable, printable field to `settings` and the same callback picks it up.
 
 ## Features
 
-* Fields of aggregates: count, names, types, and values, with no macros or registration
-* Names and values of enumerators: enum to string and string to enum
-* Usable in constant expressions
-* Header-only single file with no dependencies
-* Two backends with the same API: a C++20 backend, and a C++26 backend based on static reflection ([P2996](https://wg21.link/p2996)), which is selected automatically when available
-* With the C++26 backend: base classes, any number of fields, all enumerators, annotations ([P3394](https://wg21.link/p3394)), and opt-in reflection of non-aggregate classes, private members, and bit-fields
+With `using namespace field_reflection;` and the types above:
+
+| Task | Expression | Result |
+| --- | --- | --- |
+| [Count fields](#field_count) | `field_count<settings>` | `3` |
+| [Get a name](#field_name) | `field_name<settings, 1>` | `"port"` |
+| [Get a type](#field_type) | `field_type<settings, 1>` | `int` |
+| [Read a value](#get_field) | `get_field<1>(before)` | `8080` |
+| [Parse an enum](#enum-names-and-values) | `enum_cast<log_level>("info")` | `std::optional` holding `log_level::info` |
+| [List enum names](#enum-names-and-values) | `enum_names<log_level>` | `{"debug", "info", "error"}` |
+
+These operations work in constant expressions when their inputs do. You can also [modify fields](#set_field), [test a predicate across fields](#for_each_field-all_of_field-any_of_field), or [make a tuple](#to_tuple).
+
+## Installation
+
+### vcpkg
+
+The [vcpkg port](https://github.com/microsoft/vcpkg/tree/master/ports/field-reflection) is **`field-reflection`** (hyphen). The CMake package and C++ namespace are **`field_reflection`** (underscore).
+
+Run `vcpkg add port field-reflection` in an existing manifest project, or start with this `vcpkg.json`:
+
+```json
+{
+  "dependencies": ["field-reflection"]
+}
+```
+
+For a complete example, save the [quick start](#quick-start) as `main.cpp` and use this `CMakeLists.txt`:
+
+```cmake
+cmake_minimum_required(VERSION 3.16)
+project(example LANGUAGES CXX)
+
+find_package(field_reflection CONFIG REQUIRED)
+add_executable(example main.cpp)
+target_link_libraries(example PRIVATE field_reflection::field_reflection)
+```
+
+With `VCPKG_ROOT` pointing to an up-to-date [vcpkg installation](https://learn.microsoft.com/vcpkg/get_started/get-started), configure and build from the project directory:
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
+cmake --build build
+```
+
+The toolchain installs the dependency from the manifest. The target sets the include path and requires at least C++20. Run `./build/example` with a single-config generator on Linux or macOS.
+
+In classic mode, run `vcpkg install field-reflection` instead of adding a manifest.
+
+### Other installation methods
+
+**Single header.** Copy [field_reflection.hpp](include/field_reflection.hpp) to your include path and compile as C++20 or later. On MSVC, add `/Zc:preprocessor` when compiling without the CMake target.
+
+**CMake FetchContent.** Pin a [release](https://github.com/yosh-matsuda/field-reflection/releases) in your project:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+  field_reflection
+  GIT_REPOSITORY https://github.com/yosh-matsuda/field-reflection.git
+  GIT_TAG v1.1.1)
+FetchContent_MakeAvailable(field_reflection)
+target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
+```
+
+**Vendored source.** If you keep a checkout in `field-reflection/`, use:
+
+```cmake
+add_subdirectory(field-reflection)
+target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
+```
+
+For an installed package, use the same `find_package` and `target_link_libraries` calls as in the [vcpkg example](#vcpkg).
+
+## Requirements
+
+| Compiler | C++20 backend | C++26 backend |
+| --- | --- | --- |
+| GCC | 11 or later | 16 or later, with `-std=c++26 -freflection` |
+| Clang | 15 or later | – |
+| MSVC | 19.37 (Visual Studio 2022 17.7) or later | – |
+| clang-cl | 17 or later | – |
+
+Clang with libc++ requires libc++ 16 or later. The CMake target enables the standard-conforming preprocessor (`/Zc:preprocessor`) on MSVC.
+
+The C++20 backend supports up to 100 fields, excludes base classes, and searches for enumerators in `[-128, 128]` by default. See [C++20 limitations](#known-limitations-of-the-c20-backend) and [backend differences](#differences-between-the-backends) for the details.
 
 ## Why field-reflection?
 
-field-reflection is for generic code that receives structs and enums it does not know in advance, such as serializers, loggers, and test utilities.
+Use the same visitor for a type you own and a third-party aggregate. A serializer can check `field_namable<T>` before walking a struct, then use `enum_name` for any enum it encounters. See the [tiny JSON writer](#a-tiny-json-writer) for the pattern, or [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson) for a JSON library that uses it.
 
-* **Nothing to register.** Plain structs and enums work as they are, including types from other libraries.
-* **Fields and enums from one header.** A function that walks the fields of a struct can also write its enum members by name (see [A tiny JSON writer](#a-tiny-json-writer)).
-* **Concepts to branch on.** Each function is constrained by a concept, such as `field_namable<T>`, so generic code can test a type with `if constexpr` and choose another conversion.
-* **One API for C++20 and C++26.** With a compiler that implements static reflection, the same calls use `std::meta` and also reflect base classes, more than 100 fields, all enumerators, and annotations. [Differences between the backends](#differences-between-the-backends) lists where the results differ.
-
-For example, the following function prints the fields that differ between two objects of any aggregate type, such as `user` in [Quick start](#quick-start):
-
-```cpp
-template <typename T>
-void print_changes(const T& before, const T& after)
-{
-    for_each_field(before, after, [](std::string_view name, const auto& a, const auto& b) {
-        if (a != b) std::cout << name << ": " << a << " -> " << b << '\n';
-    });
-}
-
-auto u = user{};
-auto v = u;
-v.score = 2.5;
-print_changes(u, v);  // score: 3.14 -> 2.5
-```
-
-Similar libraries reflect either fields or enums:
+If you only need fields or only need enums, these libraries also work without registration:
 
 | | field-reflection | [Boost.PFR](https://github.com/boostorg/pfr) | [magic_enum](https://github.com/Neargye/magic_enum) | [enchantum](https://github.com/ZXShady/enchantum) |
 | --- | --- | --- | --- | --- |
 | Fields of structs | count, names, types, values | count, names (C++20), types, values | – | – |
 | Enumerators | names and values | – | names and values | names and values |
 | Minimum standard | C++20 | C++14 | C++17 | C++17 |
-| C++26 static reflection | automatic, in a release | experimental, opt-in | on the master branch | automatic |
+| C++26 static reflection | automatic | experimental, opt-in | on the master branch | automatic |
 
-All four libraries are header-only and need no registration. The table is based on Boost 1.92, magic_enum v0.9.8, and enchantum at commit `6ada6cb` (October 2026). Corrections are welcome.
-
-field-reflection is not a serialization library. For JSON, see [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson), which uses field-reflection to convert structs.
+Comparison as of October 2026: Boost 1.92, magic_enum v0.9.8, and enchantum at commit `6ada6cb`. All four libraries are header-only.
 
 ### Performance
 
-* **Run time.** At `-O2`, `for_each_field` and `all_of_field` compile to the same instructions as hand-written member access (up to the order of independent instructions). `enum_name` finds a name by an index if the values of the enumerators are consecutive, and by a binary search otherwise.
-* **Compile time.** A struct with 8 fields adds 19–23 ms, about the same as Boost.PFR. An enum with 10 enumerators adds 9–14 ms, less than enchantum (16–18 ms) and magic_enum (17–102 ms). Including the header takes 0.23–0.34 s.
-* **Binary size.** A program contains only the names that it uses, and no function signatures from the reflection machinery. A struct adds about the same size as with Boost.PFR. An enum with 10 enumerators adds 221–271 B, less than enchantum (375–525 B) and magic_enum (736–857 B).
+In the examples measured on x86-64 Linux, `for_each_field` and `all_of_field` at `-O2` compiled to the same instructions as hand-written member access, apart from the order of independent instructions. `enum_name` uses an index for consecutive values and binary search otherwise.
 
-The results are for GCC 15 and Clang 22 in C++20, and GCC 16 in C++26 with `-freflection`, on x86-64 Linux.
+| Workload | Added compile time per type | Added binary size per type |
+| --- | ---: | ---: |
+| Visit 8 fields by name | 19–23 ms | 357–616 B |
+| Convert an enum with 10 values to and from strings | 9–14 ms | 221–271 B |
+
+The ranges cover GCC 15 and Clang 22 in C++20 and GCC 16 in C++26 with `-freflection`. Including the header alone took 0.23–0.34 s.
 
 <details>
 <summary>Measurement details</summary>
@@ -138,55 +197,21 @@ The libraries are Boost.PFR at commit `562a0cb`, magic_enum at commit `5de969c`,
 
 </details>
 
-## Requirements
-
-| Compiler | C++20 backend | C++26 backend |
-| --- | --- | --- |
-| GCC | 11 or later | 16 or later, with `-std=c++26 -freflection` |
-| Clang | 15 or later | – |
-| MSVC | 19.37 (Visual Studio 2022 17.7) or later | – |
-| clang-cl | 17 or later | – |
-
-* With Clang and libc++, libc++ 16 or later is required.
-* With MSVC, the standard-conforming preprocessor (`/Zc:preprocessor`) is required. The CMake target adds it automatically; add it yourself if you use the header without CMake.
-
-The C++20 backend reflects at most 100 fields, does not reflect classes with base classes, and finds the enumerators only in the range [-128, 128] by default. See [Known limitations of the C++20 backend](#known-limitations-of-the-c20-backend) and [Backends](#backends).
-
-## Installation
-
-This library is header-only. Copy `include/field_reflection.hpp` into your include path, or use the CMake target `field_reflection::field_reflection`.
-
-```cmake
-# as a subdirectory
-add_subdirectory(field-reflection)
-target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
-
-# with FetchContent
-include(FetchContent)
-FetchContent_Declare(
-  field_reflection
-  GIT_REPOSITORY https://github.com/yosh-matsuda/field-reflection.git
-  GIT_TAG v1.1.1)
-FetchContent_MakeAvailable(field_reflection)
-target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
-
-# as an installed package
-find_package(field_reflection CONFIG REQUIRED)
-target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
-```
-
 ## Backends
 
-field-reflection has two implementations (backends) with the same API:
+The header selects the backend based on compiler and standard library support. With GCC 16 and the header in `include/`, you can build the [same program](#quick-start) either way:
 
-* The C++20 backend uses aggregate initialization and parses `__PRETTY_FUNCTION__` (or `__FUNCSIG__`).
-* The C++26 backend uses the static reflection of [P2996](https://wg21.link/p2996).
+```sh
+g++ -std=c++20 -Iinclude main.cpp -o example
+g++ -std=c++26 -freflection -Iinclude main.cpp -o example
+```
 
-The C++26 backend is selected automatically when the compiler defines both `__cpp_impl_reflection` and `__cpp_lib_reflection` (e.g., GCC 16 with `-std=c++26 -freflection`). It has no limit on the number of fields, reflects base classes and more types, and lists all enumerators.
+* **C++20** uses aggregate initialization to discover fields and parses compiler-generated function signatures (`__PRETTY_FUNCTION__` or `__FUNCSIG__`) for names.
+* **C++26** uses [standard reflection (P2996)](https://wg21.link/p2996) when both `__cpp_impl_reflection` and `__cpp_lib_reflection` are defined. It supports base classes, removes the library's field count and enum range limits, and offers [options](#reflect_options) for non-aggregates, non-public members, and bit-fields. [Annotations](#annotations-c26-backend-only) have a separate feature check.
 
 ### Differences between the backends
 
-The differences are described with the three [concepts](#concepts) that tell what the library can do with a type. Each concept includes the previous one:
+For ordinary aggregates, field counts, types, and names stay the same. Use these [concepts](#concepts) to check which operations are available for a particular type:
 
 | Concept | What you can get |
 | --- | --- |
@@ -194,17 +219,15 @@ The differences are described with the three [concepts](#concepts) that tell wha
 | `field_referenceable<T>` | also the types and values of the fields |
 | `field_namable<T>` | also the names of the fields |
 
-For example, an aggregate with bit-fields is only `field_countable` by default, because a bit-field cannot be bound to a reference, and an aggregate with an anonymous union is not `field_namable`, because the union has no name.
+For example, you can count bit-fields by default, but you cannot bind them to references. An anonymous union has no field name.
 
-A type that satisfies a concept with the C++20 backend satisfies it with the C++26 backend, and the number, types, and names of the fields are the same. The exceptions are:
+The C++26 backend accepts more types and finds more enumerators. Code such as `if constexpr (field_namable<T>)` may therefore take a different branch. Two cases can also produce different results for types that the C++20 backend accepts:
 
 * a class whose first base class is constructible from an argument of any type, which the C++20 backend cannot distinguish from a class without bases;
 * compiler extensions such as flexible array members.
 
-The C++26 backend reflects more types and finds more enumerators. Generic code that checks the concepts, e.g., `if constexpr (field_namable<T>)`, may take a different branch for such types.
-
 <details>
-<summary>Results for typical types</summary>
+<summary>Compare support for specific types, base classes, bit-fields, and enum aliases</summary>
 
 | Type shape | C++20 backend | C++26 backend |
 | --- | --- | --- |
@@ -234,9 +257,9 @@ The enum API also differs:
 
 </details>
 
-Use the same compiler flags (and the same [configuration macros](#configuration-macros)) in all translation units of a program. Otherwise, templates using this library may be defined differently in different translation units, which violates the one-definition rule. The two backends are defined in different inline namespaces to avoid a conflict in this library itself.
-
 ### Configuration macros
+
+Use the same reflection flags and configuration macros across translation units. The backends live in separate inline namespaces, but inconsistent settings can still give your own templates different definitions and violate the one-definition rule.
 
 | Macro | Description |
 | --- | --- |
@@ -246,13 +269,16 @@ Use the same compiler flags (and the same [configuration macros](#configuration-
 
 ## API Reference
 
-All entities are declared in the namespace `field_reflection`.
+All names below are in `field_reflection`. Field indices start at zero. The C++26 backend visits base classes recursively in declaration order before the derived class's own fields.
 
-* [Concepts](#concepts) and [`reflect_options`](#reflect_options)
-* Fields: [`field_count`](#field_count), [`field_name`](#field_name), [`field_type`](#field_type), [`get_field`](#get_field), [`set_field`](#set_field), [`for_each_field`, `all_of_field`, `any_of_field`](#for_each_field-all_of_field-any_of_field), [`to_tuple`](#to_tuple)
-* Types: [`type_name`](#type_name)
-* Enumerations: [`enum_count`, `enum_values`, `enum_names`, `enum_name`, `enum_cast`, `enum_range`](#enum-names-and-values)
-* Annotations: [`field_annotations`, `field_annotation`, `type_annotations`, `type_annotation`, `enumerator_annotations`, `enumerator_annotation`](#annotations-c26-backend-only)
+| Task | API |
+| --- | --- |
+| Check or extend type support | [Concepts](#concepts), [`reflect_options`](#reflect_options) |
+| Inspect a type without an instance | [`type_name`](#type_name), [`field_count`](#field_count), [`field_name`](#field_name), [`field_type`](#field_type) |
+| Access values | [`get_field`](#get_field), [`set_field`](#set_field), [`to_tuple`](#to_tuple) |
+| Visit one or two objects | [`for_each_field`, `all_of_field`, `any_of_field`](#for_each_field-all_of_field-any_of_field) |
+| Work with enums | [`enum_count`, `enum_values`, `enum_names`, `enum_name`, `enum_cast`, `enum_range`](#enum-names-and-values) |
+| Read C++26 annotations | [Fields, types, and enumerators](#annotations-c26-backend-only) |
 
 ### Concepts
 
@@ -265,11 +291,11 @@ template <typename T, reflect_options Opts = reflect_options{}>
 concept field_namable;
 ```
 
-The concepts are three levels of reflection. Each concept includes the previous one, i.e., `field_namable<T>` implies `field_referenceable<T>`, which implies `field_countable<T>`. Check the concept for the functions that you call: e.g., `field_referenceable` to compare or copy the values of the fields, and `field_namable` to print the names. Since a more specific concept takes priority in overload resolution, a function constrained with `field_namable` can be overloaded with one constrained with `field_referenceable` as a fallback for types without names.
+Choose the least restrictive concept your code needs. `field_namable` implies `field_referenceable`, which implies `field_countable`. If you provide overloads for named and unnamed access, overload resolution prefers the more specific concept.
 
 | Concept | Enables | Additional requirements |
 | --- | --- | --- |
-| `field_countable` | `field_count` | `T` is an [aggregate](https://en.cppreference.com/w/cpp/types/is_aggregate) class type that is neither a union nor a tuple-like type (a type for which `std::tuple_size<T>` is defined, e.g., `std::array`). |
+| `field_countable` | `field_count`, field annotations when available | By default, `T` is an [aggregate](https://en.cppreference.com/w/cpp/types/is_aggregate) class type that is neither a union nor a tuple-like type (a type for which `std::tuple_size<T>` is defined, e.g., `std::array`). |
 | `field_referenceable` | `field_type`, `get_field`, `set_field`, `to_tuple`, and the visitors | `T` has no bit-field. |
 | `field_namable` | `field_name` and the visitors with names | All fields have distinct names, i.e., no anonymous member and no field of a base class hidden by a field with the same name. |
 
@@ -291,15 +317,15 @@ struct reflect_options
 };
 ```
 
-The options extend the set of reflected types. Each option only adds types and does not change the results for the types reflected by default. The options take effect only with the C++26 backend. The C++20 backend ignores them, so generic code can pass the options regardless of the backend.
+Options let the C++26 backend reflect more types without changing the results for types supported by default. The C++20 backend accepts the same options and ignores them.
 
-* `non_aggregate`: Allow non-aggregate classes, e.g., classes with user-declared constructors. A class with private or protected data members or bases (directly or in its bases) is reflected only if `non_public` is also enabled. It is not reflected with only its public members, because they would not represent its whole value.
-* `non_public`: Include private and protected data members and bases. This has an effect only together with `non_aggregate`, because an aggregate has no private or protected direct data members and its bases with such members are not aggregates. Note that this bypasses the access control, and modifying such members may break the invariants of the class.
-* `bit_fields`: Allow bit-fields. Since a bit-field cannot be referenced, `get_field` returns its value, and `set_field` assigns a value to it. The visitor functions, such as `for_each_field`, pass a copy of a bit-field as an lvalue and assign it back to the bit-field when the visitor returns (see [`for_each_field`](#for_each_field-all_of_field-any_of_field)).
+* `non_aggregate`: Allow classes with user-declared constructors and other non-aggregates.
+* `non_public`: Together with `non_aggregate`, include private and protected data members and bases. Without this option, the backend rejects such classes rather than reflecting only the public part. **Writing these fields bypasses access control and can violate class invariants.**
+* `bit_fields`: Allow value access to bit-fields. `get_field` returns a copy, `set_field` assigns a value, and [visitors](#for_each_field-all_of_field-any_of_field) can modify a copy that is written back after the call.
 
-Every API that takes the type `T` has a template parameter for the options, e.g., `field_count<T, Opts>` and `field_namable<T, Opts>`. The functions have overloads with and without the options. The overloads without options take the same template parameters as v0.3, e.g., `get_field<N, T>(t)`, and the overloads with options take `Opts` as the second template parameter, e.g., `get_field<N, opts>(t)`. Use the same options for the concepts and the API.
+Pass the same options to the concept and the operation. Put them after the index in `get_field<0, opts>(p)` and `set_field<0, opts>(p, value)`, or first in `for_each_field<opts>(p, func)` and `to_tuple<opts>(p)`. Overloads without options retain the v0.3 template parameters, such as `get_field<N, T>(t)`.
 
-Example (C++26 backend only):
+For example, to inspect private coordinates with the C++26 backend:
 
 ```cpp
 class point
@@ -314,14 +340,16 @@ static_assert(!field_namable<point>);
 static_assert(field_namable<point, opts>);
 static_assert(field_name<point, 0, opts> == "x_");
 
-auto p = point{1, 2};
-for_each_field<opts>(p, [](std::string_view name, auto& value) { /* ... */ });
+int x_coordinate(const point& p)
+{
+    return get_field<0, opts>(p);
+}
 ```
 
 <details>
 <summary>Why are only aggregates reflected by default?</summary>
 
-The members of an aggregate are its value: an aggregate is initialized directly from the list of its members, and it has no user-declared constructors, no virtual functions, and no private or protected direct members. Reading and writing the members one by one is therefore a faithful way to serialize it. A non-aggregate class does not have this guarantee:
+An aggregate can be initialized directly from its members. For other classes, the data members may not describe the public value:
 
 * Its author defines how to construct it. For example, `struct meters { double value; meters(double v); };` is meant to be constructed from a number, not from `{"value": ...}`.
 * Many non-aggregate classes are not data, e.g., lambdas, function objects, and `std::allocator<T>`. They would be reflected as empty structs.
@@ -338,7 +366,7 @@ requires field_countable<T, Opts>
 constexpr std::size_t field_count;
 ```
 
-Get the number of fields of the `field_countable` type `T`.
+The number of fields, including zero for an empty aggregate. A C array member is one field, even though its elements count separately toward the [C++20 limit](#known-limitations-of-the-c20-backend).
 
 ### `field_name`
 
@@ -348,7 +376,7 @@ requires field_namable<T, Opts> && (N < field_count<T, Opts>)
 constexpr std::string_view field_name;
 ```
 
-Get the name of the `N`-th field of the `field_namable` type `T`.
+The name of field `N` as written in the declaration, such as `"port"` for `field_name<settings, 1>`.
 
 ### `field_type`
 
@@ -358,11 +386,16 @@ requires field_referenceable<T, Opts> && (N < field_count<T, Opts>)
 using field_type;
 ```
 
-Get the type of the `N`-th field of the `field_referenceable` type `T`. If `T` is cv-qualified, the field type has the same cv-qualifiers unless it is a reference or a `mutable` member.
+The type of field `N`. If `T` is cv-qualified, the field type has the same cv-qualifiers unless it is a reference or a `mutable` member.
 
-This operation inspects only the field type. It does not extract the field value or convert the object to a tuple, so it can be used in cases where value-based operations are not available. Examples include aggregates with non-copyable or non-movable fields, and packed aggregates (e.g., with `__attribute__((packed))`) whose fields cannot be referenced as ordinary lvalues.
+No instance, copy, or move is needed. You can inspect non-copyable and non-movable fields, or fields of packed aggregates (e.g., `__attribute__((packed))`) that cannot bind to ordinary references.
 
 ### `get_field`
+
+For an lvalue, `get_field` returns a reference to the field, except for bit-fields, which it returns by value. For an rvalue, it returns a value and moves the field when possible. The rvalue overloads are `noexcept` if the move or copy does not throw.
+
+<details>
+<summary>Overloads and constraints</summary>
 
 ```cpp
 // U = std::remove_cvref_t<T>
@@ -379,14 +412,14 @@ constexpr decltype(auto) get_field(T& t) noexcept;
 template <std::size_t N, typename T>
 requires field_referenceable<U> && (N < field_count<U>) &&
          /* the field is not a C array */
-constexpr auto get_field(T&& t) noexcept(/* see below */);
+constexpr auto get_field(T&& t) noexcept(/* field construction does not throw */);
 template <std::size_t N, reflect_options Opts, typename T>
 requires field_referenceable<U, Opts> && (N < field_count<U, Opts>) &&
          /* the field is not a C array */
-constexpr auto get_field(T&& t) noexcept(/* see below */);
+constexpr auto get_field(T&& t) noexcept(/* field construction does not throw */);
 ```
 
-Get the `N`-th field of `t`. The lvalue overloads return a reference to the field (a bit-field is returned by value). The rvalue overloads return the field by value, moving it from `t` when possible. They are `noexcept` if the move (or the copy, e.g., for a `const` rvalue) of the field does not throw.
+</details>
 
 ### `set_field`
 
@@ -402,73 +435,73 @@ requires field_referenceable<U, Opts> && (N < field_count<U, Opts>) &&
 constexpr void set_field(T& t, V&& value);
 ```
 
-Assign `value` to the `N`-th field of `t`. This is equivalent to `get_field<N, Opts>(t) = std::forward<V>(value)` except that it also works with bit-fields.
+Assign `value` to field `N`. This is equivalent to `get_field<N, Opts>(t) = std::forward<V>(value)` except that it also works with bit-fields.
+
+```cpp
+settings config{"localhost", 8080, log_level::info};
+set_field<1>(config, 443);
+get_field<2>(config) = log_level::debug;
+```
 
 ### `for_each_field`, `all_of_field`, `any_of_field`
+
+Visit fields in order. Pass one object to inspect its fields, or two objects of the same type to compare corresponding fields as in the [quick start](#quick-start). The objects may differ in cv-qualification and value category.
+
+| Function | Result | Stops when |
+| --- | --- | --- |
+| `for_each_field` | `void` | All fields have been visited |
+| `all_of_field` | `true` if every field passes | The predicate returns `false` |
+| `any_of_field` | `true` if any field passes | The predicate returns `true` |
+
+The callback must accept every field. It can take the values alone or, for a `field_namable` type, a `std::string_view` name followed by the values. If both forms work, the library prefers values alone. Predicates must return a result convertible to `bool`.
+
+```cpp
+// List field names without having to print every possible field type.
+for_each_field(before, [](std::string_view name, const auto&) {
+    std::cout << name << '\n';
+});
+
+const bool changed = any_of_field(before, after, [](const auto& a, const auto& b) {
+    return a != b;
+});
+```
+
+<details>
+<summary>Overloads and constraints</summary>
 
 ```cpp
 // unary operation (U = std::remove_cvref_t<T>)
 template <typename T, typename Func>
-requires field_referenceable<U> && /* see below */
+requires field_referenceable<U> && /* visitor for every field */
 constexpr void for_each_field(T&& t, Func&& func);
 template <typename T, typename Func>
-requires field_referenceable<U> && /* see below */
+requires field_referenceable<U> && /* predicate for every field */
 constexpr bool all_of_field(T&& t, Func&& func);
 template <typename T, typename Func>
-requires field_referenceable<U> && /* see below */
+requires field_referenceable<U> && /* predicate for every field */
 constexpr bool any_of_field(T&& t, Func&& func);
 
 // binary operation (U1 = std::remove_cvref_t<T1>, U2 = std::remove_cvref_t<T2>)
 template <typename T1, typename T2, typename Func>
-requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* see below */
+requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* visitor for every field pair */
 constexpr void for_each_field(T1&& t1, T2&& t2, Func&& func);
 template <typename T1, typename T2, typename Func>
-requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* see below */
+requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* predicate for every field pair */
 constexpr bool all_of_field(T1&& t1, T2&& t2, Func&& func);
 template <typename T1, typename T2, typename Func>
-requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* see below */
+requires field_referenceable<U1> && std::is_same_v<U1, U2> && /* predicate for every field pair */
 constexpr bool any_of_field(T1&& t1, T2&& t2, Func&& func);
 
 // with options, e.g., for_each_field<opts>(t, func)
 template <reflect_options Opts, typename T, typename Func>
-requires field_referenceable<U, Opts> && /* see below */
+requires field_referenceable<U, Opts> && /* visitor for every field */
 constexpr void for_each_field(T&& t, Func&& func);
 // ...
 ```
 
-Visit each field of `t` (or the corresponding fields of `t1` and `t2`, which may differ in cv-qualifiers and value categories) and apply `func`. The `func` must be callable with one of the following arguments for every field:
+Fields are passed as lvalues for lvalue objects and as rvalues for rvalue objects. With `bit_fields` enabled, an lvalue object's bit-field is passed as a local copy. For a non-`const` object, the library writes the copy back when the callback returns or exits by an exception. Changes are not visible in the object until then.
 
-* one or two fields;
-* the name of the field as `std::string_view` and one or two fields, if the type is `field_namable`.
-
-The fields are passed as lvalues, or as rvalues if the object is an rvalue. The `for_each_field` returns `void`. The `all_of_field` and `any_of_field` require that `func` returns a value convertible to `bool`, and return whether it returns `true` for all or any of the fields, with short-circuit evaluation.
-
-A bit-field (with the `bit_fields` option) of an lvalue is passed as a copy in a local variable. If the object is not `const`, the copy is assigned back to the bit-field when `func` returns or exits by an exception. Therefore, `func` can modify a bit-field like other fields, but the object does not see the modification until `func` returns.
-
-For example, the following code prints the fields of the `user` object `u` in [Quick start](#quick-start):
-
-```cpp
-constexpr auto func = [](std::string_view name, const auto& value) {
-    std::cout << name << ": " << value << '\n';
-};
-for_each_field(u, func);
-```
-
-The above is equivalent to:
-
-```cpp
-func(std::string_view("id"), u.id);
-func(std::string_view("name"), u.name);
-func(std::string_view("score"), u.score);
-```
-
-The binary operation is useful for comparing each field of two objects of the same type:
-
-```cpp
-for_each_field(u1, u2, [](std::string_view name, const auto& value1, const auto& value2) {
-    if (value1 != value2) std::cout << name << " differs\n";
-});
-```
+</details>
 
 ### `to_tuple`
 
@@ -482,9 +515,9 @@ requires field_referenceable<U, Opts> && /* see below */
 constexpr std::tuple<...> to_tuple(T&& t);
 ```
 
-Convert `t` to a `std::tuple` whose elements have the same types as the fields. For example, a `user` object is converted to `std::tuple<int, std::string, double>`. The elements are copied from the fields, or moved if `t` is an rvalue, so `to_tuple(std::move(t))` works with move-only fields such as `std::unique_ptr`.
+`to_tuple(before)` produces a `std::tuple<std::string, int, log_level>` for the [quick start](#quick-start) type. The tuple uses the field types, so reference members remain references. Value members are copied from lvalues or moved from rvalues when possible. Use `to_tuple(std::move(t))` for move-only fields such as `std::unique_ptr`.
 
-A type with C array members is not supported, as a C array cannot be a tuple element, nor is a type with anonymous members in the C++26 backend. The fields must be copyable (or movable if `t` is an rvalue). Use `get_field` or the field visitor functions instead in these cases.
+`to_tuple` excludes C array members and, with the C++26 backend, anonymous members. If a tuple element cannot be constructed from its field, use `get_field` or a visitor instead.
 
 ### `type_name`
 
@@ -496,6 +529,23 @@ constexpr std::string_view type_name;
 Get the name of the type `T`, e.g., `"my_struct"` or `"ns::my_struct"`. The exact spelling depends on the compiler, especially for templates and standard library types.
 
 ### Enum names and values
+
+Use `enum_name` for display and `enum_cast` for parsing. An unknown value returns an empty string; an unknown name returns `std::nullopt`.
+
+```cpp
+enum class color { red = 1, green = 2, blue = 4 };
+
+static_assert(enum_count<color> == 3);
+static_assert(enum_names<color>[1] == "green");
+static_assert(enum_name(color::blue) == "blue");
+static_assert(enum_name(static_cast<color>(3)).empty());
+static_assert(enum_cast<color>("red") == color::red);
+```
+
+`enum_values<E>` lists distinct values in ascending order. `enum_names<E>` gives the corresponding names, using the first declared name for each value. An enum with no enumerators has empty arrays.
+
+<details>
+<summary>Declarations and default search range</summary>
 
 ```cpp
 template <typename E>
@@ -518,32 +568,42 @@ struct enum_range
 };
 ```
 
-Get the enumerators of the enumeration type `E`. The `enum_values` holds the distinct values of the enumerators in ascending order, and the `enum_names` holds the corresponding names. When two or more enumerators have the same value, the name declared first is used. The `enum_name` returns the name of the enumerator whose value is equal to `value`, or an empty string if there is no such enumerator (e.g., a combination of flags). The `enum_cast` returns the value of the enumerator named `name`, or `std::nullopt` if there is no such enumerator. An enumeration declared without enumerators (e.g., `enum class E : int;`) has no enumerators.
+</details>
+
+**Aliases and range.** With C++26 reflection, `enum_cast` also accepts aliases and the backend sees every enumerator. The C++20 backend recognizes only the first name for each value and searches `[-128, 128]` by default, clamped to the underlying type. Specialize `enum_range` before the first lookup to cover other values. Wider ranges take longer to compile.
 
 ```cpp
-enum class color { red = 1, green = 2, blue = 4 };
+enum class status { ok = 200, not_found = 404 };
 
-static_assert(enum_count<color> == 3);
-static_assert(enum_names<color>[1] == "green");
-static_assert(enum_name(color::blue) == "blue");
-static_assert(enum_name(static_cast<color>(3)).empty());
-static_assert(enum_cast<color>("red") == color::red);
-```
-
-The C++26 backend lists all enumerators. The C++20 backend searches only the values in the range [`enum_range<E>::min`, `enum_range<E>::max`] (clamped to the underlying type), so the enumerators out of the range have no name, and the `enum_cast` with the name of an alias returns `std::nullopt`. Specialize `enum_range` to change the range for your enumeration type, while a wider range takes longer to compile:
-
-```cpp
 template <>
-struct field_reflection::enum_range<my_enum>
+struct field_reflection::enum_range<status>
 {
-    static constexpr int min = 0;
-    static constexpr int max = 1000;
+    static constexpr int min = 200;
+    static constexpr int max = 404;
 };
+
+static_assert(enum_name(status::not_found) == "not_found");
 ```
 
 ### Annotations (C++26 backend only)
 
+Check `#if FIELD_RFL_ANNOTATIONS` before using [annotations (P3394)](https://wg21.link/p3394). For a known annotation type `A`, the singular APIs return the first match as `std::optional<A>`. The plural APIs return `std::array<A, K>` with all `K` matches in declaration order.
+
+| Declaration | First match | All matches |
+| --- | --- | --- |
+| Field `N` of `T` | `field_annotation<T, N, A>` | `field_annotations<T, N, A>` |
+| Type `T` | `type_annotation<T, A>` | `type_annotations<T, A>` |
+| Enumerator `enum_names<E>[I]` | `enumerator_annotation<E, I, A>` | `enumerator_annotations<E, I, A>` |
+
+Field annotations require only `field_countable`, so they work for bit-fields without enabling value access. An enum alias has no separate entry in `enum_names`, so these APIs cannot retrieve its annotations.
+
+<details>
+<summary>Declarations and constraints</summary>
+
 ```cpp
+template <typename T, std::size_t N, reflect_options Opts = reflect_options{}>
+requires field_countable<T, Opts> && (N < field_count<T, Opts>)
+constexpr std::array<std::meta::info, /* number of annotations */> field_annotation_infos;
 template <typename T, std::size_t N, typename A, reflect_options Opts = reflect_options{}>
 requires field_countable<T, Opts> && (N < field_count<T, Opts>)
 constexpr std::array<A, /* number of annotations */> field_annotations;
@@ -564,9 +624,9 @@ requires std::is_enum_v<E> && (I < enum_count<E>)
 constexpr std::optional<A> enumerator_annotation;
 ```
 
-Get the annotations ([P3394](https://wg21.link/p3394)) of type `A` attached to the `N`-th field of `T`, to the declaration of `T`, or to the enumerator named `enum_names<E>[I]`. The `*_annotations` hold all annotations of type `A` in declaration order, and the `*_annotation` hold the first one if any. An alias, i.e., an enumerator declared after another of the same value, is not in `enum_names<E>`, so its annotations are not reached. These are available when the macro `FIELD_RFL_ANNOTATIONS` is defined to `1`.
+</details>
 
-An annotation must be a value of a structural type. To hold a string, use `std::define_static_string`:
+**Read a known annotation type.** An annotation must be a value of a structural type. To store a string, use `std::define_static_string`:
 
 ```cpp
 struct alias_name
@@ -595,11 +655,29 @@ static_assert(std::string_view(enumerator_annotation<color, 0, alias_name>->name
 static_assert(!enumerator_annotation<color, 1, alias_name>.has_value());
 ```
 
+**Inspect annotations of different types.** `field_annotation_infos` is available in the development header, not in v1.1.1. It uses the same field indices and options as `field_annotations`, including inherited fields. At compile time, you can inspect each `std::meta::info` before extracting its value. The array preserves declaration order and is empty for an unannotated field.
+
+```cpp
+struct record
+{
+    [[= 1, = true, = 2]] int id;
+};
+
+constexpr auto infos = field_annotation_infos<record, 0>;
+static_assert(std::meta::remove_cvref(std::meta::type_of(infos[1])) == ^^bool);
+static_assert(std::meta::extract<int>(infos[2]) == 2);
+static_assert(field_annotations<record, 0, int> == std::array{1, 2});
+```
+
 ## Examples
+
+* [Write nested structs and enums as JSON](#a-tiny-json-writer)
+* [Parse a command-line option and list valid values](#parsing-an-enum-from-a-string)
+* [Format a struct with `std::format`](#formatting-with-stdformat-c23)
 
 ### A tiny JSON writer
 
-A recursive function handles nested structs, enums, and strings:
+Use `field_namable` to decide when to recurse into a struct and `enum_name` to print a symbolic value. This example assumes simple strings and finite numbers; it omits JSON escaping and error handling. For a complete serializer, see [cpp-yyjson](https://github.com/yosh-matsuda/cpp-yyjson).
 
 ```cpp
 #include <field_reflection.hpp>
@@ -649,12 +727,17 @@ struct team
 
 int main()
 {
-    // {"name":"core","leader":{"name":"Alice","access":"admin"},"size":3}
     write_json(std::cout, team{"core", {"Alice", role::admin}, 3});
 }
 ```
 
+```json
+{"name":"core","leader":{"name":"Alice","access":"admin"},"size":3}
+```
+
 ### Parsing an enum from a string
+
+Keep the error message in sync with the enum by listing `enum_names` when parsing fails.
 
 ```cpp
 #include <field_reflection.hpp>
@@ -678,7 +761,7 @@ int main(int argc, char* argv[])
 
 ### Formatting with `std::format` (C++23)
 
-The following code defines a `std::formatter` for the types that opt in:
+Opt in by specializing `reflect_format` for each type you want to print. The formatter uses the type name and visits the fields in order.
 
 ```cpp
 #include <field_reflection.hpp>
@@ -724,13 +807,17 @@ int main()
 
 ## Known limitations of the C++20 backend
 
-* The number of fields is limited to `min(100, sizeof(T) * CHAR_BIT)`, where each element of a C array data member counts as a field.
-* A class with base classes is not reflected.
-* An aggregate with bit-fields or an anonymous union satisfies only `field_countable`. With Clang 15, evaluating `field_referenceable` for an aggregate with bit-fields results in a compile error. With GCC 11 and 12, an aggregate with an anonymous union is not `field_countable`.
-* An aggregate satisfies no concept if the number of fields cannot be determined by aggregate initialization, e.g., when the type of a member has a constructor template that is deleted or constrained to reject arbitrary arguments.
-* The names of reference data members cannot be obtained. With GCC, the names of `volatile` data members cannot be obtained either.
-* The names of enumerators are available only in the range of [`enum_range<E>`](#enum-names-and-values).
-* With Clang, no enumerator is found for a scoped enumeration declared in a class template (e.g., `S<int>::E`) unless the definition of the enumeration has been instantiated, e.g., by naming one of its enumerators, before the first use of the enum API. Since the result depends on the order of the code, declare such enumerations at namespace scope.
+**Fields**
+
+* The limit is `min(100, sizeof(T) * CHAR_BIT)`. Each element of a C array member counts toward this limit.
+* Classes with base classes are unsupported. An aggregate also fails all three concepts if aggregate initialization cannot determine its field count, for example because a member has a deleted or constrained constructor template that rejects arbitrary arguments.
+* Bit-fields and anonymous unions normally allow only `field_countable`. Clang 15 reports a compile error when checking `field_referenceable` for bit-fields. On GCC 11 and 12, an aggregate with an anonymous union fails even `field_countable`.
+* Field names are unavailable for reference members and, on GCC, `volatile` members.
+
+**Enums**
+
+* Only enumerators within [`enum_range<E>`](#enum-names-and-values) have names.
+* On Clang, a scoped enum nested in a class template (e.g., `S<int>::E`) may appear empty if its definition has not been instantiated before the first lookup. Declare the enum at namespace scope or name one of its enumerators before using the enum API.
 
 ## License
 
@@ -738,9 +825,4 @@ field-reflection is distributed under the [MIT License](LICENSE).
 
 ## Acknowledgments
 
-This project is strongly inspired by the following and stands as
-
-* an alternative to [visit_struct](https://github.com/cbeck88/visit_struct) without macros,
-* a reflection library that is a partial reimplementation of [reflect-cpp](https://github.com/getml/reflect-cpp).
-
-The C++20 implementation of the counting field in this library is partially referenced to [Boost.PFR](https://github.com/boostorg/pfr).
+[visit_struct](https://github.com/cbeck88/visit_struct) inspired the macro-free field visitor, and field-reflection reimplements parts of the reflection functionality of [reflect-cpp](https://github.com/getml/reflect-cpp). The C++20 field-counting implementation draws on [Boost.PFR](https://github.com/boostorg/pfr).
