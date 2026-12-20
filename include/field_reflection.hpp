@@ -1963,6 +1963,14 @@ namespace field_reflection
             inline constexpr auto enum_data_v = get_enum_data<E>();
 
 #if FIELD_RFL_ANNOTATIONS
+            template <meta::info R>
+            consteval auto get_annotation_infos()
+            {
+                std::array<meta::info, meta::annotations_of(R).size()> result{};
+                std::ranges::copy(meta::annotations_of(R), result.begin());
+                return result;
+            }
+
             template <meta::info R, typename A>
             consteval std::size_t annotation_count()
             {
@@ -2106,6 +2114,11 @@ namespace field_reflection
         }
 
 #if FIELD_RFL_ANNOTATIONS
+        // Reflections of all annotations (P3394) attached to the N-th field, in declaration order
+        template <typename T, std::size_t N, reflect_options Opts = reflect_options{}>
+        requires field_countable<T, Opts> && (N < field_count<T, Opts>)
+        inline constexpr auto field_annotation_infos = detail::get_annotation_infos<detail::member_at<T, N>>();
+
         // Annotations (P3394) of type A attached to the N-th field
         template <typename T, std::size_t N, typename A, reflect_options Opts = reflect_options{}>
         requires field_countable<T, Opts> && (N < field_count<T, Opts>)

@@ -417,7 +417,7 @@ namespace std_rfl_test
     struct[[= alias_name("Annotated")]] annotated
     {
         [[= alias_name("ID")]] int id;
-        [[ = skip{}, = 1, = 2 ]] int internal;
+        [[ = 1, = skip{}, = 2 ]] int internal;
         std::string text;
     };
 
@@ -432,6 +432,9 @@ namespace std_rfl_test
         [[= alias_name("B")]] int b : 3;
     };
 
+    template <typename T, std::size_t N, reflect_options Opts = reflect_options{}>
+    concept has_field_annotation_infos = requires { field_annotation_infos<T, N, Opts>; };
+
     enum class[[= alias_name("Status")]] annotated_enum
     {
         wip[[= alias_name("in-progress")]] = 2,
@@ -440,6 +443,26 @@ namespace std_rfl_test
         finished[[= alias_name("alias")]] = 5,
     };
 }  // namespace std_rfl_test
+
+TEST(std_reflection, field_annotation_infos)
+{
+    constexpr auto infos = field_annotation_infos<annotated, 1>;
+    static_assert(std::is_same_v<decltype(infos), const std::array<std::meta::info, 3>>);
+    static_assert(std::meta::extract<int>(infos[0]) == 1);
+    static_assert(std::meta::remove_cvref(std::meta::type_of(infos[1])) == ^^skip);
+    static_assert(std::meta::extract<int>(infos[2]) == 2);
+    static_assert(field_annotation_infos<annotated, 2>.empty());
+
+    constexpr auto id = field_annotation_infos<annotated_derived, 0>;
+    constexpr auto extra = field_annotation_infos<annotated_derived, 3>;
+    static_assert(std::string_view(std::meta::extract<alias_name>(id[0]).name) == "ID");
+    static_assert(std::string_view(std::meta::extract<alias_name>(extra[0]).name) == "Extra");
+
+    static_assert(field_annotation_infos<annotated_bit_field, 1>.size() == 1);
+    static_assert(!has_field_annotation_infos<annotated, 3>);
+    static_assert(!has_field_annotation_infos<non_aggregate, 0>);
+    static_assert(has_field_annotation_infos<non_aggregate, 0, reflect_options{.non_aggregate = true}>);
+}
 
 TEST(std_reflection, annotations)
 {
