@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ windows-2022, windows-2025 ]
-        compiler: [ cl ]
+        compiler: [ clang-cl, cl ]
     name: Windows - ${{ matrix.os }} - ${{ matrix.compiler }}
     runs-on: ${{ matrix.os }}
 
@@ -31,17 +31,23 @@ jobs:
       with:
         submodules: true
 
-    - name: Inspect enum signatures
+    - name: Install dependencies
+      run: vcpkg install gtest --triplet ${{ env.triplet }}
+
+    - name: Build and test
       run: |
         for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_PATH=%%i"
         if not defined VS_PATH exit /b 1
         call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-        cl /std:c++20 /Zc:preprocessor /EHsc /Iinclude probe.cpp || exit /b 1
-        probe.exe
+        rem Use the Clang bundled with Visual Studio to match its STL.
+        set "CXX=cl"
+        if "${{ matrix.compiler }}"=="clang-cl" set "CXX=%VS_PATH%\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+        cmake --fresh -B build -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ env.triplet }} -DCMAKE_CXX_COMPILER="%CXX%" -G "Ninja Multi-Config" || exit /b 1
+        cmake --build build --config Release --clean-first || exit /b 1
+        ctest --test-dir build -C Release --no-tests=error --output-on-failure
       shell: cmd
 
   ubuntu-build:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +108,6 @@ jobs:
         ctest --test-dir ${{ github.workspace }}/build -C Release
 
   macos-build:
-    if: false
     strategy:
       fail-fast: false
       matrix:
