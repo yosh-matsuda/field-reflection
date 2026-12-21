@@ -19,8 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ windows-2022, windows-2025 ]
-        compiler: [ { c: "clang-cl", cxx: "clang-cl" }, { c: "cl", cxx: "cl" } ]
-    name: Windows - ${{ matrix.os }} - MSVC 2022 - ${{ matrix.compiler.cxx }}
+        compiler: [ clang-cl, cl ]
+    name: Windows - ${{ matrix.os }} - ${{ matrix.compiler }}
     runs-on: ${{ matrix.os }}
 
     env:
@@ -32,22 +32,19 @@ jobs:
         submodules: true
 
     - name: Install dependencies
-      run: |
-        for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -version [17.0,18.0^) -latest -property installationPath`) do set "VSINSTALLDIR=%%i"
-        if not defined VSINSTALLDIR exit /b 1
-        call "%VSINSTALLDIR%\VC\Auxiliary\Build\vcvars64.bat"
-        vcpkg install gtest --triplet ${{ env.triplet }}
-      shell: cmd
+      run: vcpkg install gtest --triplet ${{ env.triplet }}
 
     - name: Build and test
       run: |
-        for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -version [17.0,18.0^) -latest -property installationPath`) do set "VSINSTALLDIR=%%i"
-        if not defined VSINSTALLDIR exit /b 1
-        call "%VSINSTALLDIR%\VC\Auxiliary\Build\vcvars64.bat"
-        if exist "%GITHUB_WORKSPACE%\build" rmdir /s /q "%GITHUB_WORKSPACE%\build"
-        cmake -B "%GITHUB_WORKSPACE%\build" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ env.triplet }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler.cxx }} -G "Ninja Multi-Config"
-        cmake --build "%GITHUB_WORKSPACE%\build" --config Release --clean-first
-        ctest --test-dir "%GITHUB_WORKSPACE%\build" -C Release
+        for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS_PATH=%%i"
+        if not defined VS_PATH exit /b 1
+        call "%VS_PATH%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+        rem Use the Clang bundled with Visual Studio to match its STL.
+        set "CXX=cl"
+        if "${{ matrix.compiler }}"=="clang-cl" set "CXX=%VS_PATH%\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+        cmake --fresh -B build -DCMAKE_TOOLCHAIN_FILE="%VCPKG_INSTALLATION_ROOT%\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ env.triplet }} -DCMAKE_CXX_COMPILER="%CXX%" -G "Ninja Multi-Config" || exit /b 1
+        cmake --build build --config Release --clean-first || exit /b 1
+        ctest --test-dir build -C Release --no-tests=error --output-on-failure
       shell: cmd
 
   ubuntu-build:
