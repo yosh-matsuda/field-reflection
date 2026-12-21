@@ -1178,6 +1178,16 @@ TEST(field_reflection, edge_cases)
     static_assert(!field_namable<template_anonymous_union_member<int>>);
 }
 enum class opaque_enum : int;
+enum class signed_byte_enum : signed char
+{
+    low = -128,
+    high = 127,
+};
+enum signed_plain_enum
+{
+    negative_value = -3,
+    positive_value = 1,
+};
 // The names take more than 255 characters, so that the offsets of the names do not fit in 8 bits.
 enum class long_name_enum
 {
@@ -1198,6 +1208,10 @@ TEST(field_reflection, enum_edge_cases)
 {
     static_assert(enum_count<opaque_enum> == 0);
     static_assert(enum_name(static_cast<opaque_enum>(0)).empty());
+
+    static_assert(enum_names<signed_byte_enum> == std::array<std::string_view, 2>{"low", "high"});
+    static_assert(enum_name(negative_value) == "negative_value");
+    static_assert(enum_cast<signed_plain_enum>("negative_value") == negative_value);
 
     static_assert(enum_count<long_name_enum> == 5);
     static_assert(enum_name(long_name_enum::long_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee) ==
