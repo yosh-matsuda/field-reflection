@@ -115,7 +115,7 @@ include(FetchContent)
 FetchContent_Declare(
   field_reflection
   GIT_REPOSITORY https://github.com/yosh-matsuda/field-reflection.git
-  GIT_TAG v1.1.1)
+  GIT_TAG v1.2.0)
 FetchContent_MakeAvailable(field_reflection)
 target_link_libraries(your_target PRIVATE field_reflection::field_reflection)
 ```
@@ -655,7 +655,7 @@ static_assert(std::string_view(enumerator_annotation<color, 0, alias_name>->name
 static_assert(!enumerator_annotation<color, 1, alias_name>.has_value());
 ```
 
-**Inspect annotations of different types.** `field_annotation_infos` is available in the development header, not in v1.1.1. It uses the same field indices and options as `field_annotations`, including inherited fields. At compile time, you can inspect each `std::meta::info` before extracting its value. The array preserves declaration order and is empty for an unannotated field.
+**Inspect annotations of different types (since v1.2.0).** `field_annotation_infos` uses the same field indices and options as `field_annotations`, including inherited fields. At compile time, you can inspect each `std::meta::info` before extracting its value. The array preserves declaration order and is empty for an unannotated field.
 
 ```cpp
 struct record

@@ -1,5 +1,5 @@
 /*===================================================*
-|  field-reflection version v1.1.1                   |
+|  field-reflection version v1.2.0                   |
 |  https://github.com/yosh-matsuda/field-reflection  |
 |                                                    |
 |  Copyright (c) 2026 Yoshiki Matsuda @yosh-matsuda  |
